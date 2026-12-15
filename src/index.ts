@@ -16,7 +16,8 @@ import { headingData } from "./lib/heading-data.js";
 import { listBullets } from "./lib/list-bullets.js";
 import { mermaidExpand } from "./lib/mermaid-expand.js";
 import { obsidianUri } from "./lib/obsidian-uri.js";
-import { stripComments } from "./lib/strip-comments.js";
+import { COMMENT_ELEMENT, stripComments } from "./lib/strip-comments.js";
+import { hasHeading, survey } from "./lib/survey.js";
 import { tweetEmbed } from "./lib/tweet-embed.js";
 import { youTubeEmbed } from "./lib/youtube-embed.js";
 
@@ -87,21 +88,32 @@ const defaultOptions: Required<RehypeObsidianOptions> = {
 export default function rehypeObsidian(userOpts?: RehypeObsidianOptions) {
   const opts = { ...defaultOptions, ...userOpts };
   return async (tree: Root, file: { data?: Record<string, unknown> }) => {
+    // Always: it also reads block ids off text, which no tag announces.
     if (opts.blockReferences) blockReferences(tree, file);
-    if (opts.youTubeEmbed) youTubeEmbed(tree);
-    if (opts.tweetEmbed) await tweetEmbed(tree);
-    if (opts.checkbox) checkbox(tree);
-    if (opts.mermaid) mermaidExpand(tree);
-    if (opts.obsidianUri) obsidianUri(tree);
-    if (opts.stripComments) stripComments(tree);
-    if (opts.bareFootnotes) bareFootnotes(tree);
-    if (opts.footnoteMarkup)
+    // Each step below walks the whole tree; one walk finds which have anything to act on, and
+    // the rest are skipped. What a step creates that a later one reads is added as it runs.
+    const found = survey(tree);
+    const { tags } = found;
+    if (tags.has("img")) {
+      if (opts.youTubeEmbed) youTubeEmbed(tree);
+      if (opts.tweetEmbed) await tweetEmbed(tree);
+      // An embed's replacement: the tweet's quote holds a paragraph and links.
+      for (const tag of ["iframe", "div", "blockquote", "p", "a", "br"])
+        tags.add(tag);
+    }
+    if (opts.checkbox && tags.has("input")) checkbox(tree);
+    if (opts.mermaid && found.mermaid) mermaidExpand(tree);
+    if (opts.obsidianUri && tags.has("a")) obsidianUri(tree);
+    if (opts.stripComments && tags.has(COMMENT_ELEMENT)) stripComments(tree);
+    if (opts.bareFootnotes && found.footnotes) bareFootnotes(tree);
+    if (opts.footnoteMarkup && found.footnotes)
       footnoteMarkup(tree, { heading: opts.footnoteHeading });
-    if (opts.listBullets) listBullets(tree);
-    if (opts.collapseIndicators) collapseIndicators(tree);
-    if (opts.headingData) headingData(tree);
-    if (opts.colouredHighlights) colouredHighlights(tree);
-    if (opts.displayMathBreaks) displayMathBreaks(tree);
+    if (opts.listBullets && tags.has("ul")) listBullets(tree);
+    if (opts.collapseIndicators && (tags.has("li") || hasHeading(found)))
+      collapseIndicators(tree);
+    if (opts.headingData && hasHeading(found)) headingData(tree);
+    if (opts.colouredHighlights && tags.has("mark")) colouredHighlights(tree);
+    if (opts.displayMathBreaks && tags.has("br")) displayMathBreaks(tree);
     // Last: the steps above find blocks at the top level.
     if (opts.blockWrappers) blockWrappers(tree);
   };

@@ -40,10 +40,14 @@ const isFootnoteAnchor = (node: RootContent): node is Element => {
  */
 export const bareFootnotes = (tree: Root): void => {
   const present = new Set<string>();
+  let anchors = false;
   visit(tree, "element", (node: Element) => {
     const id = node.properties?.id;
     if (typeof id === "string") present.add(id);
+    if (!anchors && isFootnoteAnchor(node)) anchors = true;
   });
+  // No reference, nothing to bare or renumber: three walks saved on most notes.
+  if (!anchors) return;
 
   visit(tree, "element", (node: Element, index, parent) => {
     if (!parent || typeof index !== "number") return;
