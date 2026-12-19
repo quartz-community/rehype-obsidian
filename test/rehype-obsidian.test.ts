@@ -417,6 +417,45 @@ describe("rehype-obsidian", () => {
     expect(items[2].properties?.dataTaskChar).toBeUndefined();
   });
 
+  it("marks the items of a loose task list like a tight one's", async () => {
+    // a loose list (blank lines between the items) wraps each item's text and checkbox in <p>
+    const tree = await process(
+      '<ul class="contains-task-list">' +
+        '<li class="task-list-item"><p><input type="checkbox" disabled> open</p></li>' +
+        '<li class="task-list-item" data-task-char="x"><p><input type="checkbox" checked disabled> done</p></li>' +
+        '<li class="task-list-item" data-task-char="?"><p><input type="checkbox" checked disabled> question</p><p>more text</p></li>' +
+        "</ul>"
+    );
+
+    const items = findElements(tree, "li");
+    expect(items).toHaveLength(3);
+    expect(items.map((item) => item.properties?.dataTask)).toEqual(["", "x", "?"]);
+    expect(getClasses(items[0])).not.toContain("is-checked");
+    expect(getClasses(items[1])).toContain("is-checked");
+    expect(getClasses(items[2])).toContain("is-checked");
+    expect(items.map((item) => item.properties?.dataTaskChar)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    // the checkbox in the paragraph is enabled and classed as in a tight list
+    const inputs = findElements(tree, "input");
+    expect(
+      inputs.every((input) => getClasses(input).includes("task-list-item-checkbox"))
+    ).toBe(true);
+  });
+
+  it("doesn't take a checkbox in a later paragraph or a nested list for the item's", async () => {
+    const tree = await process(
+      '<ul class="contains-task-list"><li class="task-list-item"><p>text</p><p><input type="checkbox" checked disabled> later</p></li></ul>' +
+        '<ul><li class="task-list-item"><p>parent</p><ul><li class="task-list-item"><input type="checkbox" checked disabled> child</li></ul></li></ul>'
+    );
+    const [first, parent, child] = findElements(tree, "li");
+    expect(first.properties?.dataTask).toBeUndefined();
+    expect(parent.properties?.dataTask).toBeUndefined();
+    expect(child.properties?.dataTask).toBe("x");
+  });
+
   it("adds mermaid expand controls", async () => {
     const tree = await process(
       '<pre><code class="mermaid">graph LR</code></pre>'

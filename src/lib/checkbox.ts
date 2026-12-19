@@ -6,6 +6,24 @@ const isElement = (node: unknown): node is Element =>
   node !== null &&
   (node as Element).type === "element";
 
+const isCheckbox = (node: unknown): node is Element =>
+  isElement(node) &&
+  node.tagName === "input" &&
+  node.properties?.type === "checkbox";
+
+/**
+ * A task item's checkbox: a child of the `li` in a tight list, or, in a loose list (blank lines
+ * between the items), a child of the item's first paragraph, which holds its text.
+ */
+const taskCheckbox = (li: Element): Element | undefined => {
+  const direct = li.children.find(isCheckbox);
+  if (direct) return direct;
+  const firstParagraph = li.children.find(
+    (child): child is Element => isElement(child) && child.tagName === "p",
+  );
+  return firstParagraph?.children.find(isCheckbox);
+};
+
 export const checkbox = (tree: Root) => {
   visit(tree, "element", (node: Element) => {
     if (!isElement(node) || node.tagName !== "input") return;
@@ -36,12 +54,7 @@ export const checkbox = (tree: Root) => {
 
     if (!classList.includes("task-list-item")) return;
 
-    const checkboxInput = node.children.find(
-      (child): child is Element =>
-        isElement(child) &&
-        child.tagName === "input" &&
-        child.properties?.type === "checkbox",
-    );
+    const checkboxInput = taskCheckbox(node);
 
     if (!checkboxInput) return;
 
