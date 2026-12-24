@@ -49,7 +49,7 @@ type VFileData = {
   htmlAst?: Root;
 } & Record<string, unknown>;
 
-type VFileLike = { data?: Record<string, unknown> };
+type VFileLike = { data?: Record<string, unknown>; value?: unknown };
 
 const isElement = (node: unknown): node is Element =>
   typeof node === "object" &&
@@ -198,6 +198,23 @@ const resolveBlockLinks = (tree: Root, blocks: Record<string, Element>) => {
   });
 };
 
+/**
+ * Whether `node`, a paragraph of a lone identifier, is the note's first block: no element before
+ * it, nothing but blank lines before it in the source, and the identifier at its line's start
+ * (`··^blk` names its own paragraph).
+ */
+const opensNote = (node: Element, tail: Text, file: VFileLike): boolean => {
+  if (!tail.value.startsWith("^")) return false;
+  const start = node.position?.start?.offset;
+  const at = tail.position?.start?.offset;
+  const source = file.value;
+  if (start === undefined || at === undefined || typeof source !== "string")
+    return false;
+  if (at > 0 && source[at - 1] !== "\n" && source[at - 1] !== "\r")
+    return false;
+  return source.slice(0, start).trim() === "";
+};
+
 export const blockReferences = (tree: Root, file: VFileLike) => {
   const data = ensureFileData(file);
   const blocks = data.blocks;
@@ -263,6 +280,17 @@ export const blockReferences = (tree: Root, file: VFileLike) => {
         applyBlockId(node, blockId, blocks);
         return;
       }
+
+      // As the note's first block it has no block before it to name, and since Obsidian 1.16 it
+      // stays text: `^blk` and `^blk` / blank / `para` render `<p>^blk</p>` and register nothing
+      // (1.16.2). Frontmatter before it counts as a block, so the source before the paragraph
+      // must be blank; where neither positions nor the source say, it names itself as before.
+      if (
+        stripped.length === 0 &&
+        parent?.type === "root" &&
+        opensNote(node, tail, file)
+      )
+        return;
 
       if (stripped.length === 0) {
         children.pop();

@@ -1,6 +1,7 @@
 import type { Element, ElementContent, Root, Text } from "hast";
 import rehypeParse from "rehype-parse";
 import { unified } from "unified";
+import { VFile } from "vfile";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import rehypeObsidian, {
@@ -604,9 +605,17 @@ describe("bareFootnotes", () => {
     return out;
   };
 
-  it("bares a reference whose target was never emitted", async () => {
+  // Obsidian 1.16.2 renders `a[^x] b` as `a<sup class="footnote-ref"><a class="footnote-link"
+  // data-footref="x">x</a></sup> b`: a marker labelled with the name, linking nowhere.
+  it("renders a reference whose target was never emitted as an unnumbered marker", async () => {
     const tree = await process(REF);
-    expect(findFirstElement(tree, "sup")).toBeUndefined();
+    const sup = findFirstElement(tree, "sup")!;
+    expect(sup.properties).toEqual({ className: ["footnote-ref"] });
+    const [anchor] = findElements(tree, "a");
+    expect(anchor!.properties).toEqual({
+      className: ["footnote-link"],
+      dataFootref: "cell",
+    });
     expect(text(tree)).toBe("acell");
   });
 
@@ -647,11 +656,19 @@ describe("bareFootnotes", () => {
   const NESTED = (target: string) =>
     `<p>a <a href="https://example.com">link <sup><a href="#user-content-fn-${target}" data-footnote-ref>1</a></sup></a> b</p>`;
 
-  it("bares an undefined reference split out of a link, inside the link", async () => {
+  // Split as Obsidian 1.16.2 splits it: `[link [^x]](u)` renders the link holding an empty
+  // `sup.footnote-ref`, and the marker after it.
+  it("rebuilds an undefined reference split out of a link, after the link", async () => {
     const tree = await process(NESTED("z"));
-    expect(findElements(tree, "a").length).toBe(1);
-    expect(findFirstElement(tree, "sup")).toBeUndefined();
-    expect(text(findFirstElement(tree, "a") as never)).toBe("link z");
+    const [link, marker] = findElements(tree, "a");
+    expect(link!.properties?.href).toBe("https://example.com");
+    expect(findFirstElement(link as never, "sup")?.properties).toEqual({
+      className: ["footnote-ref"],
+    });
+    expect(marker!.properties).toEqual({
+      className: ["footnote-link"],
+      dataFootref: "z",
+    });
     expect(text(tree)).toBe("a link z b");
   });
 
@@ -666,7 +683,9 @@ describe("bareFootnotes", () => {
       `<p>${REF} ${defined("b", "2")} ${defined("b", "2")}</p>${section("b")}`,
       { footnoteMarkup: false }
     );
+    // The undefined marker takes no number.
     expect(findElements(tree, "sup").map((s) => text(s as never))).toEqual([
+      "cell",
       "1",
       "1",
     ]);
@@ -867,13 +886,13 @@ describe("footnote markup", () => {
     '<section data-footnotes="" class="footnotes"><h2 class="sr-only" id="footnote-label">Footnotes</h2>' +
     '<ol><li id="user-content-fn-1"><p>body <a href="#user-content-fnref-1" data-footnote-backref="">↩</a></p></li></ol></section>';
 
-  it("uses Obsidian's classes and [n] labels", async () => {
+  it("uses Obsidian's classes and bare-number labels", async () => {
     const tree = await process(NOTE);
     const sup = findFirstElement(tree, "sup")!;
     expect(sup.properties?.className).toEqual(["footnote-ref"]);
     const [ref, back] = findElements(tree, "a");
     expect(ref!.properties?.className).toEqual(["footnote-link"]);
-    expect(textOf(ref!)).toBe("[1]");
+    expect(textOf(ref!)).toBe("1");
     expect(back!.properties?.className).toEqual([
       "footnote-backref",
       "footnote-link",
@@ -1446,13 +1465,13 @@ describe("footnote markup, edge cases", () => {
   const textOf = (node: Element): string =>
     node.children.map((c) => (c.type === "text" ? c.value : "")).join("");
 
-  it("brackets multi-digit ordinals and leaves other labels alone", async () => {
+  it("leaves every label as the renderer wrote it", async () => {
     const tree = await process(
       `<p>${ref("12")} ${ref("a")} ${ref("<em>3</em>")}</p>`,
       { bareFootnotes: false }
     );
     const refs = findElements(tree, "a");
-    expect(refs.map(textOf)).toEqual(["[12]", "a", ""]);
+    expect(refs.map(textOf)).toEqual(["12", "a", ""]);
     expect(findFirstElement(tree, "em")?.children).toMatchObject([
       { value: "3" },
     ]);
@@ -1520,15 +1539,18 @@ describe("footnote markup, edge cases", () => {
 });
 
 describe("bare footnotes, edge cases", () => {
-  it("bares a stray reference anchor that is outside any sup or link", async () => {
+  it("rebuilds a stray reference anchor that is outside any sup or link", async () => {
     const tree = await process(
       '<p>x <a href="#user-content-fn-q" data-footnote-ref="">1</a> y</p>',
       { footnoteMarkup: false }
     );
-    expect(findElements(tree, "a")).toEqual([]);
     expect(findFirstElement(tree, "p")?.children).toMatchObject([
       { value: "x " },
-      { value: "q" },
+      {
+        tagName: "a",
+        properties: { className: ["footnote-link"], dataFootref: "q" },
+        children: [{ value: "q" }],
+      },
       { value: " y" },
     ]);
   });
@@ -1705,5 +1727,59 @@ describe("YouTube embeds, more", () => {
     const tree = await process(`<img src="${src}">`);
     expect(findFirstElement(tree, "iframe")).toBeUndefined();
     expect(findFirstElement(tree, "img")?.properties?.src).toBe(src);
+  });
+});
+
+describe("a block id opening the note (Obsidian 1.16.2)", () => {
+  /** A paragraph per entry, positioned in `source` as `remark-rehype` positions one. */
+  const run = async (source: string, paragraphs: readonly string[]) => {
+    const point = (offset: number) => {
+      const before = source.slice(0, offset);
+      const line = before.split("\n").length;
+      return { line, column: offset - before.lastIndexOf("\n"), offset };
+    };
+    const children: Element[] = paragraphs.map((value) => {
+      const at = source.indexOf(value);
+      const position = { start: point(at), end: point(at + value.length) };
+      return {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        children: [{ type: "text", value, position }],
+        position,
+      };
+    });
+    const tree: Root = { type: "root", children };
+    const file = new VFile({ value: source });
+    await unified().use(rehypeObsidian).run(tree, file);
+    return { tree, blocks: (file.data as { blocks?: object }).blocks ?? {} };
+  };
+  const textOf = (node: ElementContent): string =>
+    node.type === "text"
+      ? node.value
+      : node.type === "element"
+        ? node.children.map(textOf).join("")
+        : "";
+  const texts = (tree: Root) =>
+    tree.children.map((p) => textOf(p as Element));
+
+  // `^blk` and `^blk` / blank / `para` render `<p>^blk</p>` and register nothing; 1.15 dropped it.
+  it("keeps it as text, naming nothing", async () => {
+    const alone = await run("^blk\n", ["^blk"]);
+    expect(texts(alone.tree)).toEqual(["^blk"]);
+    expect(alone.blocks).toEqual({});
+    const before = await run("\n^blk\n\npara\n", ["^blk", "para"]);
+    expect(texts(before.tree)).toEqual(["^blk", "para"]);
+  });
+
+  it("still takes one after frontmatter, which counts as a block", async () => {
+    const { tree } = await run("---\na: 1\n---\n^blk\n", ["^blk"]);
+    expect(texts(tree)).not.toContain("^blk");
+  });
+
+  it("still takes one after another block", async () => {
+    const { tree, blocks } = await run("x\n\n^blk\n", ["x", "^blk"]);
+    expect(texts(tree)).toEqual(["x"]);
+    expect(Object.keys(blocks)).toEqual(["blk"]);
   });
 });
