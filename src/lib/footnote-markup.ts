@@ -30,7 +30,7 @@ const isElement = (node: ElementContent, tag: string): node is Element =>
 
 /**
  * Obsidian's footnote markup, which themes style: a reference is
- * `sup.footnote-ref > a.footnote-link` reading `[1]`, the list is a
+ * `sup.footnote-ref > a.footnote-link` reading `1`, the list is a
  * `section.footnotes` that opens with an `<hr>`, each item has
  * `data-footnote-id`, and each back-link is `a.footnote-backref.footnote-link`
  * reading `↩︎`, right after the text. An inline footnote's text (`^[…]`) is the
@@ -55,13 +55,9 @@ export const footnoteMarkup = (
       if (!anchor) return;
       addClass(node, "footnote-ref");
       addClass(anchor, "footnote-link");
-      const [label] = anchor.children;
-      if (
-        anchor.children.length === 1 &&
-        label?.type === "text" &&
-        /^\d+$/.test(label.value)
-      )
-        label.value = `[${label.value}]`;
+      // The label is the bare number: Obsidian 1.16 dropped the brackets 1.15 put round it
+      // (`<a class="footnote-link" …>1</a>`, recorded on 1.16.2; "small rounded labels without
+      // brackets", its release notes).
       return;
     }
     if (node.tagName === "a" && has(node, "dataFootnoteBackref")) {

@@ -30,7 +30,7 @@ export interface RehypeObsidianOptions {
   obsidianUri?: boolean;
   /** Remove the empty `<obsidian-comment>` markers `remark-obsidian` leaves for kept `%%` comments. */
   stripComments?: boolean;
-  /** Render a footnote reference nothing defines as its bare label, as Obsidian does. */
+  /** Render a footnote reference nothing defines as Obsidian 1.16 does: an unnumbered marker labelled with its name, linking nowhere. */
   bareFootnotes?: boolean;
   /** Obsidian's footnote classes, `[1]` labels and the rule above the footnotes, which themes style. */
   footnoteMarkup?: boolean;

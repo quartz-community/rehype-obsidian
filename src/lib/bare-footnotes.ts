@@ -25,18 +25,29 @@ const isFootnoteAnchor = (node: RootContent): node is Element => {
 };
 
 /**
- * Render a footnote reference nothing defines as its bare label.
+ * The marker Obsidian 1.16 renders for a footnote reference nothing defines: its label, in
+ * `a.footnote-link` with `data-footref`, linking nowhere and taking no number
+ * (`a[^x] b` renders `a<sup class="footnote-ref"><a class="footnote-link" data-footref="x">x</a></sup> b`,
+ * recorded on 1.16.2; 1.15 showed the bare label).
+ */
+const undefinedAnchor = (label: string): Element => ({
+  type: "element",
+  tagName: "a",
+  properties: { className: ["footnote-link"], dataFootref: label },
+  children: [{ type: "text", value: label }],
+});
+
+/**
+ * Render a footnote reference nothing defines as Obsidian does.
  *
- * `remark-obsidian` keeps an undefined `[^x]` as a real `footnoteReference`,
- * because flattening it in the tree would let a formatter write `x` back over
- * `[^x]` and destroy a reference the author had merely not defined yet. That
- * leaves the drop to the renderer: `mdast-util-to-hast` turns every reference
- * into `<sup><a href="#user-content-fn-x">`, which for an undefined one is a
- * numbered link to a target that was never emitted. Obsidian shows the bare
- * label instead, so the marker is replaced here, where it becomes output.
+ * `remark-obsidian` keeps an undefined `[^x]` as a real `footnoteReference`, as Obsidian 1.16
+ * reads one. `mdast-util-to-hast` turns every reference into a numbered
+ * `<sup><a href="#user-content-fn-x">`, which for an undefined one links to a target that was
+ * never emitted. Obsidian renders a marker labelled `x` that links nowhere and takes no number,
+ * so the marker is rebuilt here, where it becomes output.
  *
- * The anchor's own text is the ordinal the renderer assigned, not the label,
- * so the name comes from the target it fails to reach.
+ * The anchor's own text is the ordinal the renderer assigned, not the label, so the name comes
+ * from the target it fails to reach.
  */
 export const bareFootnotes = (tree: Root): void => {
   const present = new Set<string>();
@@ -46,7 +57,7 @@ export const bareFootnotes = (tree: Root): void => {
     if (typeof id === "string") present.add(id);
     if (!anchors && isFootnoteAnchor(node)) anchors = true;
   });
-  // No reference, nothing to bare or renumber: three walks saved on most notes.
+  // No reference, nothing to rebuild or renumber: three walks saved on most notes.
   if (!anchors) return;
 
   visit(tree, "element", (node: Element, index, parent) => {
@@ -58,9 +69,14 @@ export const bareFootnotes = (tree: Root): void => {
     if (!anchor || typeof href !== "string" || !href.startsWith("#")) return;
     if (present.has(href.slice(1))) return;
 
-    const bare: Text = { type: "text", value: identifierFrom(href) };
-    parent.children.splice(index, 1, bare);
-    return index;
+    const marker: Element = {
+      type: "element",
+      tagName: "sup",
+      properties: { className: ["footnote-ref"] },
+      children: [undefinedAnchor(identifierFrom(href))],
+    };
+    parent.children.splice(index, 1, marker);
+    return index + 1;
   });
 
   bareSplitAnchors(tree, present);
@@ -68,17 +84,15 @@ export const bareFootnotes = (tree: Root): void => {
 };
 
 /**
- * Bare a reference whose marker an HTML parser split out of a link.
+ * Rebuild a reference whose marker an HTML parser split out of a link.
  *
- * A reference inside link text (`[link [^x]](url)`) renders as an anchor inside
- * an anchor, which HTML cannot nest. When `rehype-raw` re-parses the tree on the
- * way here, the parser closes the link at the inner `<a>`: the link keeps an
- * empty `<sup>` as its last child and the reference's anchor follows it as a
- * sibling, outside any `sup`, so the pass above never sees it. Obsidian renders
- * a defined reference split the same way, which is left alone. An undefined one
- * shows its bare label where the reference stood, so the label takes the empty
- * `sup`'s place inside the link -- where it lands without `rehype-raw` -- and the
- * stray anchor goes.
+ * A reference inside link text (`[link [^x]](url)`) renders as an anchor inside an anchor,
+ * which HTML cannot nest. When `rehype-raw` re-parses the tree on the way here, the parser
+ * closes the link at the inner `<a>`: the link keeps an empty `<sup>` as its last child and the
+ * reference's anchor follows it as a sibling, outside any `sup`, so the pass above never sees
+ * it. Obsidian renders both kinds split that way, an undefined one with the empty
+ * `sup.footnote-ref` in the link and its unnumbered marker after it (recorded, 1.16.2), so only
+ * the stray anchor is rebuilt.
  */
 const bareSplitAnchors = (tree: Root, present: ReadonlySet<string>): void => {
   visit(tree, "element", (node: Element, index, parent) => {
@@ -89,36 +103,29 @@ const bareSplitAnchors = (tree: Root, present: ReadonlySet<string>): void => {
     if (typeof href !== "string" || !href.startsWith("#")) return;
     if (present.has(href.slice(1))) return;
 
-    const bare: Text = { type: "text", value: identifierFrom(href) };
     const link = parent.children[index - 1];
     const last =
       link?.type === "element" && link.tagName === "a"
         ? link.children[link.children.length - 1]
         : undefined;
     if (
-      link?.type === "element" &&
       last?.type === "element" &&
       last.tagName === "sup" &&
       last.children.length === 0
-    ) {
-      link.children.splice(link.children.length - 1, 1, bare);
-      parent.children.splice(index, 1);
-      return index;
-    }
-    parent.children.splice(index, 1, bare);
-    return index;
+    )
+      last.properties = { className: ["footnote-ref"] };
+    parent.children.splice(index, 1, undefinedAnchor(identifierFrom(href)));
+    return index + 1;
   });
 };
 
 /**
- * Close the gaps the removed markers left in the numbering.
+ * Close the gaps the rebuilt markers left in the numbering.
  *
- * `mdast-util-to-hast` numbers references as it meets them, so one that is
- * about to be bared still consumes an ordinal: with `[^a]` undefined and
- * `[^b]` defined, the surviving marker renders as `2` where Obsidian shows
- * `1`. Numbering by first appearance of each target reproduces the original
- * rule on what is left, so repeated references to one definition keep sharing
- * a number.
+ * `mdast-util-to-hast` numbers references as it meets them, so an undefined one still consumes
+ * an ordinal: with `[^a]` undefined and `[^b]` defined, the surviving numbered marker renders as
+ * `2` where Obsidian shows `1`. Numbering by first appearance of each target reproduces the
+ * original rule on what is left, so repeated references to one definition keep sharing a number.
  */
 const renumber = (tree: Root): void => {
   const ordinals = new Map<string, number>();
